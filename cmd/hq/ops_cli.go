@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/zjshen14/agy-hq/internal/approvals"
 	"github.com/zjshen14/agy-hq/internal/channels"
 	"github.com/zjshen14/agy-hq/internal/ci"
 	"github.com/zjshen14/agy-hq/internal/delegates"
@@ -29,6 +30,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/timers"
 	"github.com/zjshen14/agy-hq/internal/vault"
 	"github.com/zjshen14/agy-hq/internal/webui"
+	"github.com/zjshen14/agy-hq/internal/worktree"
 )
 
 func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
@@ -1044,5 +1046,77 @@ func runPluginCLI(rootDir, vaultDir string, args []string) {
 	default:
 		fmt.Fprintf(os.Stderr, "unknown plugin subcommand: %s (expected install, uninstall, status, validate)\n", sub)
 		os.Exit(1)
+	}
+}
+
+type statusReport struct {
+	VaultDir         string                      `json:"vaultDir"`
+	PendingCount     int                         `json:"pendingCount"`
+	ActiveWorktrees  int                         `json:"activeWorktrees"`
+	Worktrees        []string                    `json:"worktrees"`
+	MonitorHealth    kernel.MonitorHealthSummary `json:"monitorHealth"`
+	WorkspaceSummary *kernel.WorkspaceSummary    `json:"workspaceSummary,omitempty"`
+	ChannelBridges   []channels.BridgeSummary    `json:"channelBridges"`
+	PendingApprovals []approvals.Proposal        `json:"pendingApprovals"`
+}
+
+func runStatusCLI(vaultDir string, args []string) {
+	denyIfCallerTainted(vaultDir, "status")
+	fs, asJSON := newJSONFlagSet("status")
+	quiet := fs.Bool("quiet", false, "Suppress normal status output")
+	_ = fs.Parse(args)
+	_ = webui.SyncMarkdownConsole(vaultDir)
+	pending, _ := approvals.List(vaultDir)
+	wts, _ := worktree.List(vaultDir)
+	bridges, _ := channels.ListBridgeSummaries(vaultDir)
+	now := time.Now()
+	monitorHealth := kernel.BuildMonitorHealthSummary(vaultDir, now)
+	wsSummary, hasWS := kernel.SummarizeWorkspaces(vaultDir, len(wts))
+	if pending == nil {
+		pending = []approvals.Proposal{}
+	}
+	if wts == nil {
+		wts = []string{}
+	}
+	if bridges == nil {
+		bridges = []channels.BridgeSummary{}
+	}
+	if *asJSON {
+		report := statusReport{
+			VaultDir:         vaultDir,
+			PendingCount:     len(pending),
+			ActiveWorktrees:  len(wts),
+			Worktrees:        wts,
+			MonitorHealth:    monitorHealth,
+			ChannelBridges:   bridges,
+			PendingApprovals: pending,
+		}
+		if hasWS {
+			report.WorkspaceSummary = &wsSummary
+		}
+		printJSON(report)
+		return
+	}
+	if !*quiet {
+		fmt.Printf("Vault:            %s\n", vaultDir)
+		fmt.Printf("Pending Actions:  %d\n", len(pending))
+		fmt.Printf("Active Worktrees: %d\n", len(wts))
+		fmt.Printf("Monitor Health:   %s\n", monitorHealth.FormatLine(now))
+		if hasWS {
+			fmt.Println(wsSummary.StatusLine())
+		}
+		if len(bridges) > 0 {
+			fmt.Printf("Channel Bridges:  %d\n", len(bridges))
+			for _, b := range bridges {
+				dest := b.DestSHA256Short
+				if dest == "" {
+					dest = "-"
+				}
+				fmt.Printf("  - [%s] enabled=%v health=%s dest=%s queued=%d\n", b.BridgeID, b.Enabled, b.HealthStatus, dest, b.QueuedCount)
+			}
+		}
+		for _, p := range pending {
+			fmt.Printf("  - [%s] %s (%s) sha256:%s\n", p.ID, p.Summary, p.ActionType, shortPrefix(p.SHA256, 12))
+		}
 	}
 }
