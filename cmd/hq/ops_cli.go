@@ -1049,6 +1049,17 @@ func runPluginCLI(rootDir, vaultDir string, args []string) {
 	}
 }
 
+type statusApproval struct {
+	ID           string `json:"id"`
+	ActionType   string `json:"actionType"`
+	Summary      string `json:"summary"`
+	Status       string `json:"status"`
+	RiskTier     string `json:"riskTier"`
+	CreatedAt    string `json:"createdAt"`
+	ExpiresAt    string `json:"expiresAt"`
+	SHA256Prefix string `json:"sha256Prefix"`
+}
+
 type statusReport struct {
 	VaultDir         string                      `json:"vaultDir"`
 	PendingCount     int                         `json:"pendingCount"`
@@ -1057,7 +1068,7 @@ type statusReport struct {
 	MonitorHealth    kernel.MonitorHealthSummary `json:"monitorHealth"`
 	WorkspaceSummary *kernel.WorkspaceSummary    `json:"workspaceSummary,omitempty"`
 	ChannelBridges   []channels.BridgeSummary    `json:"channelBridges"`
-	PendingApprovals []approvals.Proposal        `json:"pendingApprovals"`
+	PendingApprovals []statusApproval            `json:"pendingApprovals"`
 }
 
 func runStatusCLI(vaultDir string, args []string) {
@@ -1072,24 +1083,38 @@ func runStatusCLI(vaultDir string, args []string) {
 	now := time.Now()
 	monitorHealth := kernel.BuildMonitorHealthSummary(vaultDir, now)
 	wsSummary, hasWS := kernel.SummarizeWorkspaces(vaultDir, len(wts))
-	if pending == nil {
-		pending = []approvals.Proposal{}
-	}
-	if wts == nil {
-		wts = []string{}
-	}
 	if bridges == nil {
 		bridges = []channels.BridgeSummary{}
 	}
 	if *asJSON {
+		worktreeSlugs := make([]string, 0, len(wts))
+		for _, wt := range wts {
+			worktreeSlugs = append(worktreeSlugs, filepath.Base(wt))
+		}
+		projectedApprovals := make([]statusApproval, 0, len(pending))
+		for _, p := range pending {
+			projectedApprovals = append(projectedApprovals, statusApproval{
+				ID:           p.ID,
+				ActionType:   p.ActionType,
+				Summary:      p.Summary,
+				Status:       p.Status,
+				RiskTier:     p.RiskTier,
+				CreatedAt:    p.CreatedAt,
+				ExpiresAt:    p.ExpiresAt,
+				SHA256Prefix: shortPrefix(p.SHA256, 12),
+			})
+		}
+		for i := range monitorHealth.Connectors {
+			monitorHealth.Connectors[i].LastError = ""
+		}
 		report := statusReport{
 			VaultDir:         vaultDir,
 			PendingCount:     len(pending),
 			ActiveWorktrees:  len(wts),
-			Worktrees:        wts,
+			Worktrees:        worktreeSlugs,
 			MonitorHealth:    monitorHealth,
 			ChannelBridges:   bridges,
-			PendingApprovals: pending,
+			PendingApprovals: projectedApprovals,
 		}
 		if hasWS {
 			report.WorkspaceSummary = &wsSummary
